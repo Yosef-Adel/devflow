@@ -5,6 +5,7 @@ import {
   SkeletonActivityFeed,
   SkeletonStatCard,
   SkeletonListCard,
+  CategoryDetailModal,
 } from "../components";
 import { useAppDispatch, useAppSelector } from "../store/hooks";
 import {
@@ -17,7 +18,7 @@ import {
   setDateRangeWeek,
 } from "../store/slices";
 import { formatDuration, getPercentage } from "../utils/time";
-import type { HourlyPattern, CategoryInfo } from "../types/electron";
+import type { HourlyPattern, CategoryInfo, CategoryBreakdown } from "../types/electron";
 
 // Hook for live elapsed time
 function useElapsedTime(startTime: number | null) {
@@ -80,6 +81,7 @@ export function HomePage() {
     totalTime,
     dateRange,
     sessions,
+    activities,
   } = useAppSelector((state) => state.tracking);
 
   const [hourlyPattern, setHourlyPattern] = useState<HourlyPattern[]>([]);
@@ -88,6 +90,14 @@ export function HomePage() {
   const [viewMode, setViewMode] = useState<"day" | "week">("day");
   const [isInitialLoad, setIsInitialLoad] = useState(true);
   const [isTransitioning, setIsTransitioning] = useState(false);
+  const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
+  const [showAllCategories, setShowAllCategories] = useState(false);
+
+  // Look up from live data so the detail view refreshes as tracking continues
+  const selectedCategory: CategoryBreakdown | undefined =
+    selectedCategoryId !== null
+      ? categoryBreakdown.find((c) => c.category_id === selectedCategoryId)
+      : undefined;
 
   // Build a lookup set of productive category names from user settings
   const productiveCategoryNames = useMemo(() => {
@@ -338,20 +348,36 @@ export function HomePage() {
 
             {/* Categories */}
             <Card>
-              <p className="text-[11px] uppercase tracking-wider text-grey-500 mb-4">Categories</p>
-              <div className="space-y-2.5">
-                {categoryBreakdown.slice(0, 5).map((cat) => {
+              <div className="flex items-center justify-between mb-4">
+                <p className="text-[11px] uppercase tracking-wider text-grey-500">Categories</p>
+                {categoryBreakdown.length > 5 && (
+                  <button
+                    onClick={() => setShowAllCategories((v) => !v)}
+                    className="text-[11px] text-grey-500 hover:text-white transition-colors"
+                  >
+                    {showAllCategories ? "Show less" : `View all (${categoryBreakdown.length})`}
+                  </button>
+                )}
+              </div>
+              <div className="space-y-1">
+                {(showAllCategories ? categoryBreakdown : categoryBreakdown.slice(0, 5)).map((cat) => {
                   const percent = getPercentage(cat.total_duration, totalTime);
                   return (
-                    <div key={cat.category_id} className="flex items-center gap-3">
+                    <button
+                      key={cat.category_id}
+                      onClick={() => setSelectedCategoryId(cat.category_id)}
+                      title={`View ${cat.category_name.replace(/_/g, " ")} details`}
+                      className="w-[calc(100%+1rem)] flex items-center gap-3 -mx-2 px-2 py-1 rounded-md text-left hover:bg-white/5 transition-colors group"
+                    >
                       <div
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{ backgroundColor: cat.category_color }}
                       />
-                      <span className="capitalize text-sm text-white flex-1 truncate">{cat.category_name}</span>
+                      <span className="capitalize text-sm text-white flex-1 truncate">{cat.category_name.replace(/_/g, " ")}</span>
                       <span className="text-xs text-grey-600 w-8">{percent}%</span>
                       <span className="text-xs text-grey-500 w-12 text-right">{formatDuration(cat.total_duration)}</span>
-                    </div>
+                      <span className="text-grey-600 group-hover:text-grey-300 text-xs">›</span>
+                    </button>
                   );
                 })}
                 {categoryBreakdown.length === 0 && (
@@ -518,6 +544,16 @@ export function HomePage() {
           </Card>
         </div>
       </div>
+      )}
+
+      {selectedCategory && (
+        <CategoryDetailModal
+          category={selectedCategory}
+          activities={activities}
+          totalTime={totalTime}
+          dateRange={dateRange}
+          onClose={() => setSelectedCategoryId(null)}
+        />
       )}
     </div>
   );
