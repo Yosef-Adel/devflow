@@ -48,7 +48,114 @@ export interface ExtractedContext {
   terminal?: TerminalContext;
 }
 
+const BROWSER_APP_PATTERN =
+  /\b(?:chrome|chromium|msedge|edge|firefox|brave|opera|vivaldi|safari|arc|zen|librewolf|waterfox|floorp|thorium|yandex)\b/i;
+
+// Browser name suffix appended to window titles on Windows/Linux, e.g.
+// "Page - Google Chrome", "Page — Mozilla Firefox", "Page - Personal - Microsoft Edge"
+const BROWSER_TITLE_SUFFIX =
+  /\s[-\u2013\u2014]\s[^-\u2013\u2014]*\b(?:Chrome|Chromium|Edge|Firefox|Brave|Opera|Vivaldi|Safari|Arc|Zen|LibreWolf|Waterfox|Floorp|Thorium|Yandex)\b[^-\u2013\u2014]*$/i;
+
+const TRAILING_SEGMENT = /\s[-\u2013\u2014]\s[^-\u2013\u2014]+$/;
+const MORE_PAGES_SUFFIX = /\s+and \d+ more pages?$/i;
+
+// Well-known sites identified by how they name their pages in the window title.
+// Checked against the title after the browser suffix has been removed.
+const SITE_TITLE_PATTERNS: Array<[RegExp, string]> = [
+  [/[-\u2013\u2014·|]\s*YouTube$|^YouTube$/i, "youtube.com"],
+  [/·\s*GitHub$|^GitHub$|[-\u2013\u2014|]\s*GitHub$/i, "github.com"],
+  [/[-\u2013\u2014|]\s*Stack Overflow$/i, "stackoverflow.com"],
+  [/[-\u2013\u2014|]\s*Google Search$/i, "google.com"],
+  [/[-\u2013\u2014|]\s*Gmail$/i, "mail.google.com"],
+  [/[-\u2013\u2014|]\s*Google Docs$/i, "docs.google.com"],
+  [/[-\u2013\u2014|]\s*Google Sheets$/i, "docs.google.com"],
+  [/[-\u2013\u2014|]\s*Google Slides$/i, "docs.google.com"],
+  [/[-\u2013\u2014|]\s*Google Drive$/i, "drive.google.com"],
+  [/Google Calendar\b/i, "calendar.google.com"],
+  [/Google Meet$|^Meet\s[-\u2013\u2014]/i, "meet.google.com"],
+  [/[-\u2013\u2014|]\s*Outlook$|^Outlook$/i, "outlook.com"],
+  [/:\s*r\/\w+$|[-\u2013\u2014|]\s*Reddit$|^Reddit\b/i, "reddit.com"],
+  [/\/\s*X$/, "x.com"],
+  [/\/\s*Twitter$/i, "twitter.com"],
+  [/\|\s*LinkedIn$|^LinkedIn$|^\(\d+\)\s*LinkedIn$/i, "linkedin.com"],
+  [/^(?:\(\d+\)\s*)?Facebook$|\|\s*Facebook$/i, "facebook.com"],
+  [/^Instagram$|•\s*Instagram\b/i, "instagram.com"],
+  [/^WhatsApp$|[-\u2013\u2014|]\s*WhatsApp$/i, "web.whatsapp.com"],
+  [/[-\u2013\u2014|]\s*Netflix$|^Netflix$/i, "netflix.com"],
+  [/[-\u2013\u2014|]\s*Twitch$|^Twitch$/i, "twitch.tv"],
+  [/[-\u2013\u2014|]\s*Spotify$|^Spotify\b/i, "open.spotify.com"],
+  [/[-\u2013\u2014|]\s*Discord$|^Discord\b/i, "discord.com"],
+  [/[-\u2013\u2014|]\s*Slack$/i, "app.slack.com"],
+  [/[-\u2013\u2014|]\s*Notion$/i, "notion.so"],
+  [/[-\u2013\u2014|]\s*Figma$/i, "figma.com"],
+  [/[-\u2013\u2014|]\s*Jira$/i, "atlassian.net"],
+  [/[-\u2013\u2014|]\s*Confluence$/i, "atlassian.net"],
+  [/[-\u2013\u2014|]\s*Medium$|\|\s*by .+\|\s*Medium$/i, "medium.com"],
+  [/[-\u2013\u2014|]\s*Wikipedia$/i, "wikipedia.org"],
+  [/\|\s*MDN( Web Docs)?$|[-\u2013\u2014]\s*MDN Web Docs$/i, "developer.mozilla.org"],
+  [/[-\u2013\u2014|]\s*npm$/i, "npmjs.com"],
+  [/[-\u2013\u2014|]\s*DEV Community$/i, "dev.to"],
+  [/\|\s*Hacker News$|^Hacker News$/i, "news.ycombinator.com"],
+  [/^ChatGPT$|[-\u2013\u2014|]\s*ChatGPT$/i, "chatgpt.com"],
+  [/[-\u2013\u2014|]\s*Claude$|^Claude$/i, "claude.ai"],
+  [/[-\u2013\u2014|]\s*Gemini$|^Gemini$/i, "gemini.google.com"],
+  [/[-\u2013\u2014|]\s*Vercel$/i, "vercel.com"],
+  [/[-\u2013\u2014|]\s*GitLab$/i, "gitlab.com"],
+  [/[-\u2013\u2014|]\s*Bitbucket$/i, "bitbucket.org"],
+  [/[-\u2013\u2014|]\s*Amazon\.com/i, "amazon.com"],
+];
+
+// Explicit host in the title, e.g. "localhost:3000", "127.0.0.1:8080" or "example.com/path".
+// Restricted to common TLDs so filenames like "index.ts" are not treated as domains.
+const HOST_IN_TITLE_PATTERN =
+  /(?<![@\w.-])((?:localhost|127\.0\.0\.1|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|io|dev|app|ai|co|edu|gov|me|tv|xyz|info|biz|cloud|tech|site|online|page|uk|de|fr|eg))(?::\d+)?)(?=$|[\s/:)\]|,])/i;
+
 class ContextExtractor {
+  isBrowserApp(appName: string): boolean {
+    return BROWSER_APP_PATTERN.test(appName);
+  }
+
+  /**
+   * Infer the website domain from a browser window title. Used when the
+   * active tab URL is unavailable (get-windows only provides `url` on macOS).
+   */
+  inferDomainFromTitle(appName: string, title: string): string | null {
+    if (!title || !this.isBrowserApp(appName)) return null;
+
+    const pageTitle = title
+      .replace(/[\u200B-\u200D\uFEFF]/g, "")
+      .replace(BROWSER_TITLE_SUFFIX, "")
+      .replace(MORE_PAGES_SUFFIX, "")
+      .trim();
+    if (!pageTitle) return null;
+
+    // Edge appends the profile name ("Page - Personal - Microsoft Edge"), so
+    // also try with the last segment removed.
+    const withoutProfile = pageTitle
+      .replace(TRAILING_SEGMENT, "")
+      .replace(MORE_PAGES_SUFFIX, "")
+      .trim();
+    const candidates =
+      withoutProfile && withoutProfile !== pageTitle
+        ? [pageTitle, withoutProfile]
+        : [pageTitle];
+
+    for (const candidate of candidates) {
+      for (const [pattern, domain] of SITE_TITLE_PATTERNS) {
+        if (pattern.test(candidate)) return domain;
+      }
+    }
+
+    for (const candidate of candidates) {
+      const hostMatch = candidate.match(HOST_IN_TITLE_PATTERN);
+      if (hostMatch) {
+        return hostMatch[1].toLowerCase().replace(/:\d+$/, "").replace(/^www\./, "");
+      }
+    }
+
+    return null;
+  }
+
   extractBrowserContext(url: string, title: string): BrowserContext | null {
     try {
       const parsedUrl = new URL(url);
@@ -296,6 +403,17 @@ class ContextExtractor {
         if (browser.github) {
           context.project = `${browser.github.owner}/${browser.github.repo}`;
         }
+      }
+    } else {
+      // No tab URL available (Windows/Linux, or unsupported browser on macOS)
+      const domain = this.inferDomainFromTitle(appName, title);
+      if (domain) {
+        context.domain = domain;
+        context.browser = {
+          domain,
+          path: "",
+          isLocalhost: domain === "localhost" || domain.startsWith("127.0.0.1"),
+        };
       }
     }
 

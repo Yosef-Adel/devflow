@@ -151,10 +151,11 @@ class TimeTracker {
     const filePath = context.vscode?.filename || context.filename || null;
 
     // Categorize first — we need the category to decide if this is passive content
+    // When the tab URL is unavailable, use the title-inferred domain so domain rules still apply
     const result: CategorizationResult = this.categorizer.categorize({
       appName,
       title,
-      url,
+      url: url ?? (context.domain ? `https://${context.domain}/` : null),
       filePath,
       recentCategoryIds: this.recentCategoryIds,
     });
